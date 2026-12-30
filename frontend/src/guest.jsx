@@ -3,11 +3,17 @@ import { api, useData, Form, Table } from "./shared.jsx";
 
 export function GuestAuth({ onLogin }) {
   const [isNew, setNew] = useState(false);
-  const [consent, setConsent] = useState(false);
-  const [error, setError] = useState("");
+  const [error, setError] = useState(() => sessionStorage.notice || "");
+  const [done, setDone] = useState("");
   const send = async (v) => {
     try {
-      const u = await api(isNew ? "guest/signup" : "guest/login", "POST", { ...v, consent });
+      if (isNew) {
+        await api("guest/signup", "POST", v);
+        sessionStorage.removeItem("notice");
+        setError(""); setNew(false); setDone("Account created. Please log in.");
+        return true;
+      }
+      const u = await api("guest/login", "POST", v);
       Object.assign(sessionStorage, { token: u.token, role: u.role, name: u.name });
       onLogin();
     } catch (e) { setError(e.message); }
@@ -15,12 +21,12 @@ export function GuestAuth({ onLogin }) {
   const login = [["email", "Email", "email"], ["password", "Password", "password"]];
   return (
     <>
-      {isNew && <label className="check"><input type="checkbox" checked={consent} onChange={(e) => setConsent(e.target.checked)} />
-        I agree that LuxuryStay may store my details to manage my stay.</label>}
       <Form key={String(isNew)} fields={isNew ? [["name", "Full name"], ["phone", "Phone"], ...login] : login}
-        onSave={send} button={isNew ? "Create account" : "Log in"} />
+        onSave={send} newPassword={isNew ? "required" : undefined}
+        agree={isNew ? "I agree that LuxuryStay may store my details to manage my stay." : undefined} button={isNew ? "Create account" : "Log in"} />
+      {done && <p role="status">{done}</p>}
       <p className="error">{error}</p>
-      <button onClick={() => { setNew(!isNew); setError(""); }}>{isNew ? "I already have an account" : "Create a guest account"}</button>
+      <button onClick={() => { setNew(!isNew); setError(""); setDone(""); }}>{isNew ? "I already have an account" : "Create a guest account"}</button>
     </>
   );
 }
@@ -30,10 +36,14 @@ const day = (d) => d.slice(0, 10);
 function Stays() {
   const { rows, error, run } = useData("guest/bookings");
   const rooms = useData("guest/rooms").rows;
-  const options = [{ value: "", label: "Select" }, ...rooms.map((r) => ({ value: r._id, label: `${r.type}, room ${r.number}, ${r.price} per night` }))];
+  const options = [{ value: "", label: "Select" }, ...rooms.map((r) => ({ value: r._id, label: `${r.type}, room ${r.number}, ${r.price} per night. ${r.availability}` }))];
   return (
     <>
-      <h2>Book a room</h2>
+      <h2>Same-day walk-in</h2>
+      <p>Arriving today? Pick a room that is free now, then check in at reception.</p>
+      <Form button="Book for today" fields={[["room", "Room free now", [{ value: "", label: "Select" }, ...options.slice(1).filter((o) => o.label.endsWith("Available now"))]], ["to", "Check-out date", "date"]]}
+        onSave={(v) => run(() => api("guest/bookings", "POST", { ...v, from: new Date().toLocaleDateString("en-CA") }))} />
+      <h2>Book for later</h2>
       <Form button="Book room" fields={[["room", "Room", options], ["from", "Check-in date", "date"], ["to", "Check-out date", "date"]]}
         onSave={(v) => run(() => api("guest/bookings", "POST", v))} />
       <p className="error">{error}</p>
@@ -81,7 +91,7 @@ function Services() {
 export function GuestPortal() {
   const [page, setPage] = useState("my stay");
   return (
-    <div className="guest">
+    <div className="shell guest">
       <nav>
         <strong><img src="/logo.svg" alt="" width="34" />LuxuryStay <span className="badge">Guest</span></strong>
         {["my stay", "services"].map((p) => <button key={p} aria-current={p === page ? "page" : undefined} onClick={() => setPage(p)}>{p}</button>)}
