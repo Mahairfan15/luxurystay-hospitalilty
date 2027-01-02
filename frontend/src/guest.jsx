@@ -1,5 +1,5 @@
-import { useState } from "react";
-import { api, useData, Form, Table } from "./shared.jsx";
+import { useEffect, useState } from "react";
+import { api, useData, useFree, freeOptions, Form, Table } from "./shared.jsx";
 
 export function GuestAuth({ onLogin }) {
   const [isNew, setNew] = useState(false);
@@ -13,9 +13,9 @@ export function GuestAuth({ onLogin }) {
         setError(""); setNew(false); setDone("Account created. Please log in.");
         return true;
       }
-      const u = await api("guest/login", "POST", v);
+      const u = await api("login", "POST", v);
       Object.assign(sessionStorage, { token: u.token, role: u.role, name: u.name });
-      onLogin();
+      onLogin(u);
     } catch (e) { setError(e.message); }
   };
   const login = [["email", "Email", "email"], ["password", "Password", "password"]];
@@ -35,19 +35,22 @@ const day = (d) => d.slice(0, 10);
 
 function Stays() {
   const { rows, error, run } = useData("guest/bookings");
-  const rooms = useData("guest/rooms").rows;
-  const options = [{ value: "", label: "Select" }, ...rooms.map((r) => ({ value: r._id, label: `${r.type}, room ${r.number}, ${r.price} per night. ${r.availability}` }))];
+  const today = new Date().toLocaleDateString("en-CA");
+  const [now, setNow] = useState({});
+  const [later, setLater] = useState({});
+  const freeNow = useFree("guest/free", today, now.to);
+  const freeLater = useFree("guest/free", later.from, later.to);
   return (
     <>
       <h2>Same-day walk-in</h2>
       <p>Arriving today? Pick a room that is free now, then check in at reception.</p>
-      <Form button="Book for today" fields={[["room", "Room free now", [{ value: "", label: "Select" }, ...options.slice(1).filter((o) => o.label.endsWith("Available now"))]], ["to", "Check-out date", "date"]]}
-        onSave={(v) => run(() => api("guest/bookings", "POST", { ...v, from: new Date().toLocaleDateString("en-CA") }))} />
-      <h2>Book for later</h2>
-      <Form button="Book room" fields={[["room", "Room", options], ["from", "Check-in date", "date"], ["to", "Check-out date", "date"]]}
+      <Form button="Book for today" onChange={setNow} fields={[["to", "Check-out date", "date"], ["room", "Room free now", freeOptions(freeNow, today)]]}
+        onSave={(v) => run(() => api("guest/bookings", "POST", { ...v, from: today }))} />
+      <h2>Reserve for later</h2>
+      <Form button="Reserve room" onChange={setLater} fields={[["from", "Check-in date", "date"], ["to", "Check-out date", "date"], ["room", "Room", freeOptions(freeLater, later.from)]]}
         onSave={(v) => run(() => api("guest/bookings", "POST", v))} />
       <p className="error">{error}</p>
-      <h2>My bookings</h2>
+      <h2>My reservations</h2>
       <Table head={["Confirmation no.", "Room", "From", "To", "Status", "Bill"]}>
         {rows.map((b) => (
           <tr key={b._id}>
@@ -89,14 +92,20 @@ function Services() {
 }
 
 export function GuestPortal() {
-  const [page, setPage] = useState("my stay");
+  const current = () => (location.hash === "#services" ? "services" : "my stay");
+  const [page, setPage] = useState(current);
+  useEffect(() => {
+    const go = () => setPage(current());
+    addEventListener("hashchange", go);
+    return () => removeEventListener("hashchange", go);
+  }, []);
   return (
     <div className="shell guest">
       <nav>
         <strong><img src="/logo.svg" alt="" width="34" />LuxuryStay <span className="badge">Guest</span></strong>
-        {["my stay", "services"].map((p) => <button key={p} aria-current={p === page ? "page" : undefined} onClick={() => setPage(p)}>{p}</button>)}
+        {["my stay", "services"].map((p) => <button key={p} aria-current={p === page ? "page" : undefined} onClick={() => { location.hash = p === "services" ? "services" : ""; }}>{p}</button>)}
         <span className="who">{sessionStorage.name}</span>
-        <button onClick={() => { sessionStorage.clear(); location.reload(); }}>Log out</button>
+        <button onClick={() => { sessionStorage.clear(); history.replaceState(null, "", location.pathname); location.reload(); }}>Log out</button>
       </nav>
       <main>{page === "my stay" ? <Stays /> : <Services />}</main>
     </div>

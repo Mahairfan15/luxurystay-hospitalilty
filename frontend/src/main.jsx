@@ -1,13 +1,13 @@
 import { createRoot } from "react-dom/client";
 import { useEffect, useRef, useState } from "react";
-import { api, useData, Form, Table } from "./shared.jsx";
+import { api, useData, useFree, freeOptions, Form, Table } from "./shared.jsx";
 import { GuestPortal, GuestAuth } from "./guest.jsx";
 import "./styles.css";
 
 const roomStatus = ["available", "occupied", "cleaning", "maintenance"];
 const pages = {
   rooms: [["number", "Room number"], ["type", "Type", ["Single", "Double", "Deluxe", "Suite"]], ["price", "Price per night", "number"], ["status", "Status", roomStatus]],
-  guests: [["name", "Name"], ["phone", "Phone"], ["email", "Email", "email"], ["idNumber", "CNIC or passport"], ["preferences", "Preferences"]],
+  guests: [["name", "Name"], ["phone", "Phone"], ["email", "Email", "email"], ["idNumber", "CNIC or passport"], ["preferences", "Preferences"], ["password", "Password for guest login", "password"]],
   tasks: [["room", "Room number"], ["type", "Type", ["cleaning", "maintenance", "room service", "wake-up call", "transport"]], ["details", "Details"], ["assignedTo", "Assigned to", []], ["status", "Status", ["pending", "in progress", "done"]]],
   feedback: [["guestName", "Guest name"], ["rating", "Rating (1 to 5)", "number"], ["comment", "Comment"]],
   users: [["name", "Name"], ["email", "Email", "email"], ["password", "Password", "password"], ["role", "Role", ["receptionist", "manager", "housekeeping", "maintenance", "admin"]], ["active", "Active", ["yes", "no"]]],
@@ -88,7 +88,7 @@ function Crud({ path }) {
       </Table>
       {!visible.length && <p>Nothing to show.</p>}
       {edit && <Modal title={(edit._id ? "Edit " : "Add ") + names[path]} onClose={() => setEdit(null)} error={error}>
-        <Form fields={formFields} initial={edit} onSave={save} button="Save" newPassword={path === "users" ? (edit._id ? "optional" : "required") : undefined} />
+        <Form fields={formFields} initial={edit} onSave={save} button="Save" newPassword={path === "users" || path === "guests" ? (edit._id ? "optional" : "required") : undefined} />
       </Modal>}
     </>
   );
@@ -104,6 +104,10 @@ function Bookings() {
   const [adding, setAdding] = useState(false);
   const [walkIn, setWalkIn] = useState(false);
   const [added, setAdded] = useState("");
+  const [dates, setDates] = useState({});
+  const day0 = new Date().toLocaleDateString("en-CA");
+  const freeLater = useFree("free", dates.from, dates.to);
+  const freeNow = useFree("free", walkIn ? day0 : "", dates.to);
   const [q, setQ] = useState("");
   const [filter, setFilter] = useState("");
   const visible = rows.filter((b) => (!filter || b.status === filter) &&
@@ -126,19 +130,19 @@ function Bookings() {
   return (
     <>
       <Toolbar q={q} setQ={setQ} filter={filter} setFilter={setFilter} choices={["reserved", "checked-in", "checked-out", "cancelled"]}
-        suggestions={rows.map((b) => b.guest?.name)} addLabel="New booking" onAdd={() => setAdding(true)} />
+        suggestions={rows.map((b) => b.guest?.name)} addLabel="New reservation" onAdd={() => setAdding(true)} />
       <button className="add walk" onClick={() => setWalkIn(true)}>Same-day walk-in</button>
       {walkIn && <Modal title="Same-day registration" onClose={() => setWalkIn(false)} error={error}>
-        <Form button="Register and check in" fields={[["name", "Guest name"], ["phone", "Phone"], ["idNumber", "CNIC or passport"],
-          ["room", "Available room", options(rooms.filter((r) => r.status === "available"), (r) => `${r.number} ${r.type}, ${r.price}`)],
-          ["to", "Check-out date", "date"]]}
+        <Form button="Register and check in" newPassword="required" onChange={setDates} fields={[["name", "Guest name"], ["phone", "Phone"], ["idNumber", "CNIC or passport"],
+          ["email", "Email", "email"], ["password", "Password for guest login", "password"], ["to", "Check-out date", "date"],
+          ["room", "Available room", freeOptions(freeNow, day0)]]}
           onSave={async (v) => { const ok = await run(() => api("walk-in", "POST", v)); if (ok) { setWalkIn(false); guestList.run(() => {}); roomList.run(() => {}); } return ok; }} />
       </Modal>}
-      {adding && <Modal title="New booking" onClose={() => setAdding(false)} error={error}>
-      <Form button="Reserve room" onSave={async (v) => { const ok = await run(() => api("bookings", "POST", v)); if (ok) setAdding(false); return ok; }} fields={[
+      {adding && <Modal title="New reservation" onClose={() => setAdding(false)} error={error}>
+      <Form button="Reserve room" onChange={setDates} onSave={async (v) => { const ok = await run(() => api("bookings", "POST", v)); if (ok) setAdding(false); return ok; }} fields={[
         ["guest", "Guest", options(guests, (g) => `${g.name} (${g.phone})`)],
-        ["room", "Room", options(rooms, (r) => `${r.number} ${r.type}, ${r.price}`)],
         ["from", "Check-in date", "date"], ["to", "Check-out date", "date"],
+        ["room", "Room", freeOptions(freeLater, dates.from)],
       ]} />
       </Modal>}
       <p className="error">{!adding && !walkIn && error}</p>
@@ -154,7 +158,7 @@ function Bookings() {
                 {b.extras.map((e) => <p key={e._id}>{e.name}: {e.amount}</p>)}
                 <button onClick={() => act(b, "check-out")}>Check out</button></>}
               {b.status === "checked-out" && <button onClick={() => setOpen(b._id)}>View invoice</button>}
-              {b.status === "cancelled" && <button className="danger" onClick={() => confirm("Delete this cancelled booking?") && run(() => api("bookings/" + b._id, "DELETE"))}>Delete</button>}
+              {b.status === "cancelled" && <button className="danger" onClick={() => confirm("Delete this cancelled reservation?") && run(() => api("bookings/" + b._id, "DELETE"))}>Delete</button>}
             </td>
           </tr>
         ))}
@@ -180,7 +184,7 @@ async function stats(role) {
   if (role === "housekeeping") {
     const tasks = await api("tasks");
     return {
-      "Rooms to clean": count(rooms, (r) => r.status === "cleaning"),
+      "Rooms I cleaned": new Set(tasks.filter((t) => t.type === "cleaning" && t.status === "done").map((t) => t.room)).size,
       "Rooms in maintenance": count(rooms, (r) => r.status === "maintenance"),
       "Pending tasks": count(tasks, (t) => t.status === "pending"),
       "Tasks in progress": count(tasks, (t) => t.status === "in progress"),
@@ -212,13 +216,13 @@ function Dashboard({ role, go }) {
       </section>
       <p className="error">{error}</p>
       <dl>{Object.entries(data).map(([k, v], i) => <div key={k} style={{ animationDelay: i * 0.1 + "s" }}><dt>{k}</dt><dd>{v}</dd></div>)}</dl>
-      <section className="bars">
+      {role !== "housekeeping" && <section className="bars">
         <h2>Room status</h2>
         {roomStatus.map((st) => {
           const n = rooms.filter((r) => r.status === st).length;
           return <p key={st}><span>{st}</span><i><b style={{ width: (rooms.length ? (n / rooms.length) * 100 : 0) + "%" }} /></i>{n}</p>;
         })}
-      </section>
+      </section>}
     </>
   );
 }
@@ -230,10 +234,12 @@ function Rooms() {
   const [q, setQ] = useState("");
   const [state, setState] = useState("");
   const [type, setType] = useState("");
+  const [sort, setSort] = useState("number");
   const role = sessionStorage.role;
   const states = ["available", "occupied", "reserved", "cleaning", "maintenance"];
   const types = (settings.roomTypes || "").split(",").map((t) => t.trim()).filter(Boolean);
-  const visible = rows.filter((r) => (!state || r.state === state) && (!type || r.type === type) && `${r.number} ${r.type} ${r.guest}`.toLowerCase().includes(q.toLowerCase()));
+  const ordered = [...rows].sort((a, b) => sort === "latest" ? b._id.localeCompare(a._id) : a.number.localeCompare(b.number, undefined, { numeric: true }));
+  const visible = ordered.filter((r) => (!state || r.state === state) && (!type || r.type === type) && `${r.number} ${r.type} ${r.guest}`.toLowerCase().includes(q.toLowerCase()));
   const manage = role === "admin" || role === "manager";
   const fields = edit && [
     ["number", "Room number"], ["type", "Type", types], ["price", "Price per night", "number"],
@@ -257,6 +263,9 @@ function Rooms() {
         <input type="search" placeholder="Search room or guest…" aria-label="Search" value={q} onChange={(e) => setQ(e.target.value)} />
         <select aria-label="Room type" value={type} onChange={(e) => setType(e.target.value)}>
           <option value="">All types</option>{types.map((t) => <option key={t}>{t}</option>)}
+        </select>
+        <select aria-label="Sort rooms" value={sort} onChange={(e) => setSort(e.target.value)}>
+          <option value="number">Room number (ascending)</option><option value="latest">Latest added</option>
         </select>
         {manage && <button className="add" onClick={() => setEdit({})}>+ Add room</button>}
       </div>
@@ -297,9 +306,9 @@ function Settings() {
 
 const menu = {
   maintenance: ["dashboard", "tasks", "rooms"],
-  admin: ["dashboard", "bookings", "rooms", "guests", "tasks", "feedback", "users", "settings"],
-  manager: ["dashboard", "bookings", "rooms", "guests", "tasks", "feedback"],
-  receptionist: ["dashboard", "bookings", "rooms", "guests", "tasks", "feedback"],
+  admin: ["dashboard", "reservations", "rooms", "guests", "tasks", "feedback", "users", "settings"],
+  manager: ["dashboard", "reservations", "rooms", "guests", "tasks", "feedback"],
+  receptionist: ["dashboard", "reservations", "rooms", "guests", "tasks", "feedback"],
   housekeeping: ["dashboard", "tasks", "rooms"],
 };
 
@@ -312,15 +321,18 @@ function App() {
     return () => removeEventListener("hashchange", go);
   }, []);
   const [error, setError] = useState(() => sessionStorage.notice || "");
-  const guest = !location.pathname.startsWith("/staff");
-  const login = async (v) => {
-    try {
-      const u = await api("login", "POST", v);
-      sessionStorage.removeItem("notice");
-      Object.assign(sessionStorage, { token: u.token, role: u.role, name: u.name });
-      setRole(u.role); setPage(menu[u.role][0]);
-    } catch (e) { setError(e.message); }
+  const login = (u) => {
+    sessionStorage.removeItem("notice");
+    history.replaceState(null, "", "/");
+    setRole(u.role); setPage(menu[u.role]?.[0]);
   };
+  useEffect(() => {
+    if (!role) return;
+    history.pushState(null, "", location.href);
+    const stay = () => { if (!location.hash) history.pushState(null, "", location.pathname); };
+    addEventListener("popstate", stay);
+    return () => removeEventListener("popstate", stay);
+  }, [role]);
   if (role === "guest") return <GuestPortal />;
   if (!role) return (
     <div className="login">
@@ -328,11 +340,8 @@ function App() {
       <main>
         <img src="/logo.svg" alt="" width="72" />
         <h1>Welcome to LuxuryStay</h1>
-        <p>{guest ? "Guest sign in" : "Staff sign in"}</p>
-        {guest ? <GuestAuth onLogin={() => setRole("guest")} /> : <>
-        <Form fields={[["email", "Email", "email"], ["password", "Password", "password"]]} onSave={login} button="Log in" />
-        <p className="error">{error}</p>
-        </>}
+        <p>Sign in</p>
+        <GuestAuth onLogin={login} />
       </main>
     </div>
   );
@@ -340,14 +349,14 @@ function App() {
     <div className={"shell " + role}>
       <nav>
         <strong><img src="/logo.svg" alt="" width="34" />LuxuryStay <span className="badge">{titles[role]}</span></strong>
-        {menu[role].map((p) => <button key={p} aria-current={p === page ? "page" : undefined} onClick={() => setPage(p)}>{p}</button>)}
+        {menu[role].map((p) => <button key={p} aria-current={p === page ? "page" : undefined} onClick={() => { location.hash = p; }}>{p}</button>)}
         <span className="who">{sessionStorage.name}</span>
-        <button onClick={() => { sessionStorage.clear(); setRole(undefined); setError(""); }}>Log out</button>
+        <button onClick={() => { sessionStorage.clear(); history.replaceState(null, "", location.pathname); setPage(undefined); setRole(undefined); setError(""); }}>Log out</button>
       </nav>
       <main>
         <h1>{page === "dashboard" ? `${titles[role]} dashboard` : page}</h1>
         {!menu[role].includes(page) ? <p className="error">Access denied. Your role does not have permission to view this page.</p>
-          : page === "dashboard" ? <Dashboard role={role} go={setPage} /> : page === "bookings" ? <Bookings />
+          : page === "dashboard" ? <Dashboard role={role} go={(p) => { location.hash = p; }} /> : page === "reservations" ? <Bookings />
           : page === "rooms" ? <Rooms /> : page === "settings" ? <Settings /> : <Crud key={page} path={page} />}
       </main>
     </div>

@@ -34,6 +34,12 @@ const letters = [/[^\p{L} .'-]/gu, "Only letters are allowed"];
 const digits = [/\D/g, "Only numbers are allowed"];
 const blocks = { name: letters, guestName: letters, phone: digits, number: digits, room_no: digits,
   idNumber: [/[^A-Za-z0-9-]/g, "Only letters, numbers and dashes are allowed"] };
+// adds the CNIC dashes while typing; passports are upper-cased
+const cnic = (s) => {
+  if (!/^\d/.test(s)) return s.replace(/-/g, "").toUpperCase().slice(0, 9);
+  const d = s.replace(/\D/g, "").slice(0, 13);
+  return [d.slice(0, 5), d.slice(5, 12), d.slice(12)].filter(Boolean).join("-");
+};
 const optional = ["assignedTo", "preferences", "idNumber", "details", "comment", "policies"];
 const passwordRule = "Use 8 or more characters with a capital letter, a small letter, a number and a symbol";
 const strong = /^(?=.*[a-z])(?=.*[A-Z])(?=.*\d)(?=.*[^A-Za-z0-9]).{8,}$/;
@@ -43,10 +49,11 @@ function check(n, label, value, v, newPassword) {
   const x = String(value ?? "").trim();
   if (!x) return optional.includes(n) || (n === "password" && newPassword === "optional") ? "" : `${label} is required`;
   if ((n === "name" || n === "guestName") && x.length < 2) return "Enter at least 2 letters";
-  if (n === "phone" && (x.length < 10 || x.length > 15)) return "Phone number must be 10 to 15 digits";
+  if (n === "phone" && !/^03\d{9}$/.test(x)) return "Phone number must look like 03001234567";
   if (n === "email" && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(x)) return "Enter a valid email address";
   if (n === "password" && newPassword && !strong.test(x)) return passwordRule;
-  if (n === "idNumber" && x.length < 5) return "Enter a valid CNIC or passport number";
+  if (n === "idNumber" && !/^(\d{5}-\d{7}-\d|[A-Z]{2}\d{7})$/.test(x)) return "Enter CNIC as 12345-1234567-1 or passport as AB1234567";
+  if (n === "preferences" && !/^[\p{L}\d ,.'-]{0,100}$/u.test(x)) return "Up to 100 letters, numbers, spaces, commas and full stops";
   if ((n === "price" || n === "amount") && !(Number(x) > 0)) return "Enter an amount above 0";
   if (n === "rating" && !(x >= 1 && x <= 5)) return "Rating must be from 1 to 5";
   if (n === "taxRate" && !(x >= 0 && x <= 100)) return "Tax must be from 0 to 100";
@@ -56,16 +63,19 @@ function check(n, label, value, v, newPassword) {
 }
 
 // field: [name, label, type or list of options]
-export function Form({ fields, initial = {}, onSave, button, newPassword, agree }) {
+export function Form({ fields, initial = {}, onSave, button, newPassword, agree, onChange }) {
   const blank = Object.fromEntries(fields.map(([n, , t]) => [n, initial[n] ?? (Array.isArray(t) ? t[0]?.value ?? t[0] ?? "" : "")]));
   const [v, setV] = useState(blank);
   const [notes, setNotes] = useState({});
   const [tried, setTried] = useState(false);
   const [agreed, setAgreed] = useState(false);
+  useEffect(() => { onChange?.(v); }, [v.from, v.to]);
   const problem = (n, label) => check(n, label, v[n], v, newPassword);
   const submit = async (e) => {
     e.preventDefault();
     setTried(true);
+    if (fields.some(([n, , t]) => Array.isArray(t) && n === "room" && v.room && !t.some((o) => o.value === v.room)))
+      return setV({ ...v, room: "" });
     if (fields.some(([n, label]) => problem(n, label)) || (agree && !agreed)) return;
     if (await onSave(agree ? { ...v, consent: true } : v)) { setV(blank); setTried(false); }
   };
@@ -79,7 +89,7 @@ export function Form({ fields, initial = {}, onSave, button, newPassword, agree 
           const typed = e.target.value;
           const clean = blocked ? typed.replace(blocked, "") : typed;
           setNotes({ ...notes, [n]: clean === typed ? "" : message });
-          setV({ ...v, [n]: clean });
+          setV({ ...v, [n]: n === "idNumber" ? cnic(clean) : clean });
         } };
         return (
           <label key={n}>{label}
@@ -96,6 +106,21 @@ export function Form({ fields, initial = {}, onSave, button, newPassword, agree 
     </form>
   );
 }
+
+export function useFree(path, from, to = "") {
+  const [rooms, setRooms] = useState([]);
+  useEffect(() => {
+    let live = true;
+    setRooms([]);
+    if (from) api(`${path}?from=${from}&to=${to}`).then((r) => live && setRooms(r)).catch(() => {});
+    return () => { live = false; };
+  }, [from, to]);
+  return rooms;
+}
+export const freeOptions = (rooms, from) => [
+  { value: "", label: !from ? "Choose the check-in date first" : rooms.length ? "Select" : "No rooms free for these dates" },
+  ...rooms.map((r) => ({ value: r._id, label: `${r.number} ${r.type}, ${r.price} per night` })),
+];
 
 export const Table = ({ head, children }) => (
   <div className="scroll"><table><thead><tr>{head.map((h) => <th key={h}>{h}</th>)}</tr></thead><tbody>{children}</tbody></table></div>

@@ -46,11 +46,22 @@ app.use(["/api/login", "/api/guest/login"], (req, res, next) => {
   next();
 });
 
+async function freeRooms(from, to) {
+  const start = new Date(from), end = endOf(from, to || from);
+  if (!(end > start)) return [];
+  const busy = await Booking.distinct("room", { status: { $in: ["reserved", "checked-in"] }, from: { $lt: end }, to: { $gt: start } });
+  return Room.find({ _id: { $nin: busy }, status: from <= today() ? "available" : { $ne: "maintenance" } }, "number type price").sort({ number: 1 });
+}
+
 app.post("/api/login", async (req, res) => {
   const email = String(req.body.email || "").toLowerCase();
   const user = await User.findOne({ email }).select("+password");
-  if (!user || !(await bcrypt.compare(String(req.body.password || ""), user.password)))
+  const password = String(req.body.password || "");
+  if (!user || !(await bcrypt.compare(password, user.password))) {
+    const g = await Guest.findOne({ accountEmail: email }).select("+password");
+    if (g && (await bcrypt.compare(password, g.password))) return res.json(session(g));
     return fail(res, "Wrong email or password", 401);
+  }
   if (user.active !== "yes") return fail(res, OFF, 403);
   const token = jwt.sign({ id: user.id }, JWT_SECRET, { expiresIn: "8h" });
   res.json({ token, name: user.name, role: user.role });
@@ -95,6 +106,7 @@ mine.get("/rooms", async (req, res) => {
   const [rooms, free] = await Promise.all([Room.find({ status: { $ne: "maintenance" } }, "number type price"), availability()]);
   res.json(rooms.map((r) => ({ ...r.toObject(), availability: free[r.id] })));
 });
+mine.get("/free", async (req, res) => res.json(await freeRooms(req.query.from, req.query.to)));
 mine.get("/bookings", async (req, res) =>
   res.json(await Booking.find({ guest: req.guest.id }).populate("room", "number type").sort({ _id: -1 })));
 mine.post("/bookings", async (req, res) => {
@@ -107,7 +119,7 @@ mine.post("/bookings", async (req, res) => {
 });
 mine.post("/bookings/:id/cancel", async (req, res) => {
   const done = await Booking.findOneAndUpdate({ _id: req.params.id, guest: req.guest.id, status: "reserved" }, { status: "cancelled" });
-  return done ? res.json({}) : fail(res, "This booking cannot be cancelled");
+  return done ? res.json({}) : fail(res, "This reservation cannot be cancelled");
 });
 mine.get("/requests", async (req, res) => res.json(await Task.find({ guest: req.guest.id }).sort({ _id: -1 })));
 mine.post("/requests", async (req, res) => {
@@ -156,7 +168,10 @@ function crud(path, Model, read, write = read) {
   app.get(`/api/${path}`, allow(...read), async (req, res) => res.json(await Model.find().sort({ _id: -1 })));
   app.post(`/api/${path}`, allow(...write), async (req, res) => {
     const data = { ...req.body };
-    if (path === "guests") { delete data.password; delete data.accountEmail; }
+    if (path === "guests") {
+      if (!data.email || !data.password) return fail(res, "Email and password are needed so the guest can log in");
+      data.accountEmail = data.email;
+    }
     res.status(201).json({ id: (await Model.create(data)).id });
   });
   app.put(`/api/${path}/:id`, allow(...(path === "rooms" || path === "tasks" ? all : write)), async (req, res) => {
@@ -182,7 +197,11 @@ function crud(path, Model, read, write = read) {
       }
     }
     if (!data.password) delete data.password;
-    if (path === "guests") { delete data.password; delete data.accountEmail; }
+    if (path === "guests") {
+      delete data.accountEmail;
+      if (data.password && !data.email) return fail(res, "Email is needed for guest login");
+      if (data.password || doc.accountEmail) data.accountEmail = data.email || doc.accountEmail;
+    }
     if (path === "users" && doc.id === req.user.id && (data.role !== "admin" || data.active !== "yes"))
       return fail(res, "You cannot remove your own admin access");
     await doc.set(data).save();
@@ -204,13 +223,13 @@ function remove(path, Model, roles, blocked) {
 }
 remove("users", User, ["admin"], (req) => req.params.id === req.user.id && "You cannot delete your own account");
 remove("rooms", Room, ["admin"], async (req) =>
-  (await Booking.exists({ room: req.params.id })) && "This room has bookings. Set it to maintenance instead");
+  (await Booking.exists({ room: req.params.id })) && "This room has reservations. Set it to maintenance instead");
 remove("guests", Guest, front, async (req) =>
-  (await Booking.exists({ guest: req.params.id })) && "This guest has bookings, so the record must be kept");
+  (await Booking.exists({ guest: req.params.id })) && "This guest has reservations, so the record must be kept");
 remove("tasks", Task, front);
 remove("feedback", Feedback, ["admin", "manager"]);
 remove("bookings", Booking, front, async (req) =>
-  !(await Booking.exists({ _id: req.params.id, status: "cancelled" })) && "Only cancelled bookings can be deleted");
+  !(await Booking.exists({ _id: req.params.id, status: "cancelled" })) && "Only cancelled reservations can be deleted");
 
 crud("users", User, ["admin"]);
 
@@ -219,13 +238,14 @@ app.get("/api/availability", allow(...all), async (req, res) => res.json(await a
 
 // same-day registration: new guest, booking and check-in in one step
 app.post("/api/walk-in", allow(...front), async (req, res) => {
-  const { name, phone, idNumber, room, to } = req.body;
+  const { name, phone, idNumber, email, password, room, to } = req.body;
+  if (!email || !password) return fail(res, "Email and password are needed so the guest can log in");
   if (!(to >= today())) return fail(res, "Check-out date cannot be in the past");
   const free = await Room.findOne({ _id: room || null, status: "available" });
   if (!free) return fail(res, "Please choose an available room");
   if (await Booking.exists({ room, status: { $in: ["reserved", "checked-in"] }, to: { $gt: new Date(today()) }, ...{ from: { $lt: endOf(today(), to) } } }))
     return fail(res, "This room is already booked for those dates");
-  const guest = await Guest.create({ name, phone, idNumber: idNumber || undefined });
+  const guest = await Guest.create({ name, phone, email, accountEmail: email, password, idNumber: idNumber || undefined });
   const booking = await reserve(guest.id, room, today(), to);
   await booking.set({ status: "checked-in" }).save();
   await free.set({ status: "occupied" }).save();
@@ -279,6 +299,7 @@ crud("guests", Guest, front);
 crud("tasks", Task, all);
 app.get("/api/feedback", allow(...front), async (req, res) => res.json(await Feedback.find().sort({ _id: -1 })));
 
+app.get("/api/free", allow(...front), async (req, res) => res.json(await freeRooms(req.query.from, req.query.to)));
 app.get("/api/bookings", allow(...front), async (req, res) =>
   res.json(await Booking.find().populate("guest room").sort({ _id: -1 })));
 
@@ -290,7 +311,7 @@ app.post("/api/bookings", allow(...front), async (req, res) => {
 
 app.post("/api/bookings/:id/:action", allow(...front), async (req, res) => {
   const b = await Booking.findById(req.params.id);
-  if (!b) return fail(res, "Booking not found", 404);
+  if (!b) return fail(res, "Reservation not found", 404);
   const { action } = req.params;
   if (action === "check-in" && b.status === "reserved") {
     const room = await Room.findOneAndUpdate({ _id: b.room, status: "available" }, { status: "occupied" });

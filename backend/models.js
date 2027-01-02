@@ -8,7 +8,7 @@ const ref = (name) => ({ type: Schema.Types.ObjectId, ref: name, required: true 
 
 const rule = (regex, message) => ({ type: String, trim: true, match: [regex, message] });
 const person = { ...rule(/^\p{L}[\p{L} .'-]+$/u, "Name can only contain letters (at least 2)"), required: [true, "Name is required"] };
-const phone = { ...rule(/^\d{10,15}$/, "Phone number must be 10 to 15 digits"), required: [true, "Phone number is required"] };
+const phone = { ...rule(/^03\d{9}$/, "Phone number must look like 03001234567"), required: [true, "Phone number is required"] };
 
 const strong = [/^(?=.*[a-z])(?=.*[A-Z])(?=.*\d)(?=.*[^A-Za-z0-9]).{8,}$/, "Password needs 8 or more characters with a capital letter, a small letter, a number and a symbol"];
 
@@ -36,8 +36,8 @@ export const Room = model("Room", new Schema({
   status: pick("available", "occupied", "cleaning", "maintenance"),
 }));
 const guest = new Schema({
-  name: person, phone, email: str, preferences: str,
-  idNumber: rule(/^[A-Za-z0-9-]{5,20}$/, "Enter a valid CNIC or passport number"),
+  name: person, phone, email: str, preferences: rule(/^[\p{L}\d ,.'-]{0,100}$/u, "Preferences: up to 100 letters, numbers, spaces, commas and full stops"),
+  idNumber: rule(/^(\d{5}-\d{7}-\d|[A-Za-z]{2}\d{7})$/, "Enter CNIC as 12345-1234567-1 or passport as AB1234567"),
   accountEmail: { type: String, trim: true, lowercase: true, unique: true, sparse: true },
   password: { type: String, match: strong, select: false },
   consentAt: Date,
